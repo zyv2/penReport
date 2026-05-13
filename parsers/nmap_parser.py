@@ -194,23 +194,70 @@ class NmapParser:
 
     def _host_to_finding(self, host: NmapHost) -> dict:
         open_ports = [p for p in host.ports if p.state == "open"]
+
+        # Risk-based severity from port numbers
         severity = "Info"
-        if any(p.port in [21, 23, 25, 110, 143] for p in open_ports):
+        risky_medium = {21, 23, 25, 110, 143, 8080, 8443, 8888}
+        risky_high   = {445, 139, 3389, 5900, 5985, 5986, 4444, 1433, 1521}
+        if any(p.port in risky_medium for p in open_ports):
             severity = "Medium"
-        if any(p.port in [445, 139, 3389] for p in open_ports):
+        if any(p.port in risky_high   for p in open_ports):
             severity = "High"
 
+        # Human-readable port summary for description
+        port_lines = []
+        for p in open_ports:
+            ver = f"  ({p.version})" if p.version else ""
+            port_lines.append(f"{p.port}/{p.protocol}  {p.service}{ver}")
+        port_summary = "\n".join(port_lines) if port_lines else "No open ports detected"
+
+        display_host = host.hostname if host.hostname else host.ip
+        os_line = f"\nOS: {host.os_guess}" if host.os_guess else ""
+
         return {
-            "tool": "nmap",
-            "host": host.ip,
-            "hostname": host.hostname,
-            "os": host.os_guess,
-            "open_ports": [
-                {"port": p.port, "protocol": p.protocol, "service": p.service, "version": p.version}
+            "tool":          "nmap",
+            "host":          host.ip,
+            "affected_host": host.ip,
+            "affected_url":  "",
+            "hostname":      host.hostname,
+            "os":            host.os_guess,
+            "open_ports":    [
+                {
+                    "port":     p.port,
+                    "protocol": p.protocol,
+                    "service":  p.service,
+                    "version":  p.version,
+                    "state":    p.state,
+                    "scripts":  p.scripts,
+                }
                 for p in open_ports
             ],
             "severity": severity,
-            "title": f"Open Ports on {host.ip}",
-            "description": f"Host {host.ip} has {len(open_ports)} open port(s).",
+            "title":    f"Open Ports — {display_host} ({host.ip})" if host.hostname else f"Open Ports — {host.ip}",
+            "description": (
+                f"Host {display_host} has {len(open_ports)} open port(s) detected.{os_line}\n\n"
+                f"{port_summary}"
+            ),
+            "recommendation": (
+                "Review all open ports and disable any services not required for the host's function. "
+                "Ensure firewall rules restrict access to sensitive ports (RDP, SMB, databases) to "
+                "authorised source IPs only. Apply vendor patches to all detected service versions."
+            ),
+            "raw_data": {
+                "host":       host.ip,
+                "hostname":   host.hostname,
+                "os":         host.os_guess,
+                "open_ports": [
+                    {
+                        "port":     p.port,
+                        "protocol": p.protocol,
+                        "service":  p.service,
+                        "version":  p.version,
+                        "state":    p.state,
+                    }
+                    for p in open_ports
+                ],
+                "scripts": {str(p.port): p.scripts for p in open_ports if p.scripts},
+            },
             "scripts": {p.port: p.scripts for p in open_ports if p.scripts},
         }

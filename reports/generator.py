@@ -34,6 +34,203 @@ def severity_score(s: str) -> int:
     return {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}.get(s, 4)
 
 
+# ── Port risk classification ───────────────────────────────────────────────────
+
+_PORT_RISK: Dict[int, tuple] = {
+    # (label, color, note)
+    21:   ("FTP",          "#C0392B", "Cleartext protocol — credentials and data exposed"),
+    22:   ("SSH",          "#27AE60", "Encrypted remote access — verify key-based auth enforced"),
+    23:   ("Telnet",       "#7B0000", "Cleartext protocol — replace with SSH immediately"),
+    25:   ("SMTP",         "#E67E22", "Mail relay — verify authentication and relay restrictions"),
+    53:   ("DNS",          "#2980B9", "DNS service — check for zone transfer and cache poisoning"),
+    80:   ("HTTP",         "#E67E22", "Unencrypted web — redirect to HTTPS"),
+    110:  ("POP3",         "#E67E22", "Cleartext mail retrieval — upgrade to POP3S (995)"),
+    111:  ("RPC",          "#C0392B", "RPC portmapper — often exploited; restrict or disable"),
+    135:  ("RPC/DCOM",     "#C0392B", "Windows RPC — common attack surface; restrict firewall"),
+    139:  ("NetBIOS",      "#C0392B", "Legacy Windows file sharing — disable if not required"),
+    143:  ("IMAP",         "#E67E22", "Cleartext mail — upgrade to IMAPS (993)"),
+    389:  ("LDAP",         "#E67E22", "Directory service — verify authentication required"),
+    443:  ("HTTPS",        "#27AE60", "Encrypted web — verify TLS version and cipher strength"),
+    445:  ("SMB",          "#7B0000", "Windows file sharing — high-value exploit target (EternalBlue)"),
+    465:  ("SMTPS",        "#27AE60", "Encrypted SMTP — verify certificate validity"),
+    514:  ("Syslog",       "#E67E22", "Unencrypted syslog — log data exposed in transit"),
+    587:  ("SMTP/Sub",     "#2980B9", "Mail submission — verify STARTTLS enforced"),
+    993:  ("IMAPS",        "#27AE60", "Encrypted IMAP — verify certificate validity"),
+    995:  ("POP3S",        "#27AE60", "Encrypted POP3 — verify certificate validity"),
+    1433: ("MSSQL",        "#7B0000", "SQL Server — database port exposed; restrict to app servers"),
+    1521: ("Oracle DB",    "#7B0000", "Oracle database — restrict access; change default credentials"),
+    2049: ("NFS",          "#C0392B", "Network filesystem — check exports; may expose sensitive files"),
+    3306: ("MySQL",        "#C0392B", "MySQL database — should not be internet-facing"),
+    3389: ("RDP",          "#7B0000", "Remote Desktop — primary ransomware entry point; restrict immediately"),
+    5432: ("PostgreSQL",   "#C0392B", "PostgreSQL — restrict to application servers only"),
+    5900: ("VNC",          "#7B0000", "VNC remote access — often unauthenticated or weak password"),
+    5985: ("WinRM-HTTP",   "#C0392B", "Windows Remote Management over HTTP — restrict access"),
+    5986: ("WinRM-HTTPS",  "#E67E22", "Windows Remote Management over HTTPS — verify auth"),
+    6379: ("Redis",        "#7B0000", "Redis — default config has no authentication; often exposed"),
+    8080: ("HTTP-alt",     "#E67E22", "Alternate HTTP port — verify no dev/admin panel exposed"),
+    8443: ("HTTPS-alt",    "#E67E22", "Alternate HTTPS port — verify no dev/admin panel exposed"),
+    8888: ("HTTP-dev",     "#E67E22", "Common dev server port — should not be internet-facing"),
+    9200: ("Elasticsearch","#7B0000", "Elasticsearch — default has no auth; data often fully exposed"),
+    27017:("MongoDB",      "#7B0000", "MongoDB — default config has no authentication"),
+}
+
+
+def _port_risk_flag(port: int) -> tuple:
+    """Return (label, color, note) for a port number, or a default for unknown ports."""
+    if port in _PORT_RISK:
+        return _PORT_RISK[port]
+    if port < 1024:
+        return ("Well-known", "#2980B9", "Low-numbered port — verify service is intentional")
+    if 1024 <= port < 8000:
+        return ("Registered", "#64748B", "Registered port — verify service and access controls")
+    return ("High port", "#64748B", "High-numbered port — verify service is intentional")
+
+
+def _ports_table_html(open_ports: List[dict], scripts: dict = None) -> str:
+    """Render a styled HTML table for open ports from a nmap finding."""
+    if not open_ports:
+        return ""
+
+    scripts = scripts or {}
+
+    # Risk summary counts for the mini legend
+    flags = [_port_risk_flag(p.get("port", 0)) for p in open_ports]
+    critical_count = sum(1 for _, c, _ in flags if c in ("#7B0000",))
+    high_count     = sum(1 for _, c, _ in flags if c == "#C0392B")
+    medium_count   = sum(1 for _, c, _ in flags if c == "#E67E22")
+
+    rows = ""
+    for p in sorted(open_ports, key=lambda x: x.get("port", 0)):
+        port_num  = p.get("port", "")
+        protocol  = p.get("protocol", "tcp")
+        service   = p.get("service", "unknown")
+        version   = p.get("version", "")
+        label, color, note = _port_risk_flag(port_num)
+
+        # NSE script output
+        script_html = ""
+        port_scripts = scripts.get(str(port_num)) or scripts.get(port_num, {})
+        if port_scripts:
+            script_items = "".join(
+                f'<div style="margin-top:4px"><code style="font-size:10px;color:#94A3B8">'
+                f'[{sid}]</code> <span style="font-size:11px;color:#CBD5E1">'
+                f'{sout[:200]}</span></div>'
+                for sid, sout in list(port_scripts.items())[:5]
+            )
+            script_html = f'<div style="padding:6px 12px 8px;background:#0D1117;border-top:1px solid #1E293B">{script_items}</div>'
+
+        rows += f"""
+        <tr>
+          <td style="font-family:monospace;font-weight:700;font-size:13px;color:#E2E8F0;padding:9px 14px;white-space:nowrap">
+            {port_num}/{protocol}
+          </td>
+          <td style="padding:9px 14px">
+            <span style="background:{color};color:#fff;font-size:10px;font-weight:700;padding:2px 7px;border-radius:3px;text-transform:uppercase;letter-spacing:0.5px">{label}</span>
+          </td>
+          <td style="font-family:monospace;font-size:12px;color:#00D9FF;padding:9px 14px">{service}</td>
+          <td style="font-size:12px;color:#CBD5E1;padding:9px 14px">{version or '<span style="color:#475569">—</span>'}</td>
+          <td style="font-size:11px;color:#94A3B8;padding:9px 14px">{note}</td>
+        </tr>
+        {'<tr><td colspan="5" style="padding:0">' + script_html + '</td></tr>' if script_html else ''}"""
+
+    legend = ""
+    if critical_count or high_count or medium_count:
+        parts = []
+        if critical_count: parts.append(f'<span style="color:#7B0000;font-weight:700">{critical_count} Critical</span>')
+        if high_count:     parts.append(f'<span style="color:#C0392B;font-weight:700">{high_count} High</span>')
+        if medium_count:   parts.append(f'<span style="color:#E67E22;font-weight:700">{medium_count} Medium</span>')
+        legend = '<div style="font-size:11px;color:#94A3B8;margin-top:8px">Risk flags: ' + '  ·  '.join(parts) + '</div>'
+
+    return f"""
+    <div style="margin:14px 0 4px;overflow-x:auto">
+      <table style="width:100%;border-collapse:collapse;background:#0F1117;border:1px solid #1E293B;border-radius:6px;overflow:hidden">
+        <thead>
+          <tr style="background:#1A1D2E">
+            <th style="text-align:left;padding:8px 14px;font-size:11px;color:#64748B;letter-spacing:1px;text-transform:uppercase;border-bottom:1px solid #1E293B">Port</th>
+            <th style="text-align:left;padding:8px 14px;font-size:11px;color:#64748B;letter-spacing:1px;text-transform:uppercase;border-bottom:1px solid #1E293B">Risk</th>
+            <th style="text-align:left;padding:8px 14px;font-size:11px;color:#64748B;letter-spacing:1px;text-transform:uppercase;border-bottom:1px solid #1E293B">Service</th>
+            <th style="text-align:left;padding:8px 14px;font-size:11px;color:#64748B;letter-spacing:1px;text-transform:uppercase;border-bottom:1px solid #1E293B">Version</th>
+            <th style="text-align:left;padding:8px 14px;font-size:11px;color:#64748B;letter-spacing:1px;text-transform:uppercase;border-bottom:1px solid #1E293B">Note</th>
+          </tr>
+        </thead>
+        <tbody>{rows}
+        </tbody>
+      </table>
+      {legend}
+    </div>"""
+
+
+def _network_exposure_section(findings: List[dict]) -> str:
+    """
+    Build a dedicated Network Exposure section summarising all nmap hosts
+    in one place at the top of the report — before individual finding cards.
+    """
+    nmap_findings = [
+        f for f in findings
+        if f.get("tool") == "nmap" and (
+            f.get("open_ports") or
+            (isinstance(f.get("raw_data"), dict) and f["raw_data"].get("open_ports"))
+        )
+    ]
+    if not nmap_findings:
+        return ""
+
+    # Collect all unique ports across all hosts for summary stats
+    all_ports = []
+    for f in nmap_findings:
+        ports = f.get("open_ports") or (f.get("raw_data") or {}).get("open_ports") or []
+        all_ports.extend(ports)
+
+    total_hosts = len(nmap_findings)
+    total_ports = len(all_ports)
+    unique_services = sorted({p.get("service", "") for p in all_ports if p.get("service")})
+
+    # Build per-host rows for the summary table
+    host_rows = ""
+    for f in nmap_findings:
+        host_ip  = f.get("affected_host") or f.get("host") or "unknown"
+        hostname = f.get("hostname") or (f.get("raw_data") or {}).get("hostname") or ""
+        os_guess = f.get("os") or (f.get("raw_data") or {}).get("os") or ""
+        sev_color = SEVERITY_COLORS.get(f.get("severity", "Info"), "#2980B9")
+        ports = f.get("open_ports") or (f.get("raw_data") or {}).get("open_ports") or []
+        port_chips = " ".join(
+            f'<code style="font-size:10px;background:#1E293B;color:{_port_risk_flag(p.get("port",0))[1]};'
+            f'padding:2px 5px;border-radius:3px;margin:1px">{p.get("port")}/{p.get("protocol","tcp")}</code>'
+            for p in sorted(ports, key=lambda x: x.get("port", 0))
+        )
+        host_rows += f"""
+        <tr>
+          <td style="padding:9px 14px;font-family:monospace;font-size:12px;color:#E2E8F0">{host_ip}</td>
+          <td style="padding:9px 14px;font-size:12px;color:#94A3B8">{hostname or "—"}</td>
+          <td style="padding:9px 14px;font-size:12px;color:#94A3B8">{os_guess or "—"}</td>
+          <td style="padding:9px 14px"><span style="background:{sev_color};color:#fff;font-size:10px;font-weight:700;padding:2px 7px;border-radius:3px">{f.get("severity","Info")}</span></td>
+          <td style="padding:9px 14px;font-size:12px">{len(ports)} open &nbsp; {port_chips}</td>
+        </tr>"""
+
+    return f"""
+    <div class="section-block" id="network-exposure" style="margin-bottom:40px">
+      <h2 style="font-size:22px;font-weight:700;color:#E2E8F0;margin:0 0 6px">Network Exposure</h2>
+      <div style="font-size:13px;color:#64748B;margin-bottom:20px">
+        {total_hosts} host(s) scanned &nbsp;·&nbsp; {total_ports} open port(s) total
+        &nbsp;·&nbsp; Services: {', '.join(unique_services[:12]) or 'none'}
+      </div>
+
+      <table style="width:100%;border-collapse:collapse;background:#0F1117;border:1px solid #1E293B;border-radius:6px;overflow:hidden;margin-bottom:8px">
+        <thead>
+          <tr style="background:#1A1D2E">
+            <th style="text-align:left;padding:8px 14px;font-size:11px;color:#64748B;letter-spacing:1px;text-transform:uppercase;border-bottom:1px solid #1E293B">IP Address</th>
+            <th style="text-align:left;padding:8px 14px;font-size:11px;color:#64748B;letter-spacing:1px;text-transform:uppercase;border-bottom:1px solid #1E293B">Hostname</th>
+            <th style="text-align:left;padding:8px 14px;font-size:11px;color:#64748B;letter-spacing:1px;text-transform:uppercase;border-bottom:1px solid #1E293B">OS</th>
+            <th style="text-align:left;padding:8px 14px;font-size:11px;color:#64748B;letter-spacing:1px;text-transform:uppercase;border-bottom:1px solid #1E293B">Risk</th>
+            <th style="text-align:left;padding:8px 14px;font-size:11px;color:#64748B;letter-spacing:1px;text-transform:uppercase;border-bottom:1px solid #1E293B">Open Ports</th>
+          </tr>
+        </thead>
+        <tbody>{host_rows}</tbody>
+      </table>
+    </div>"""
+
+
+
 def _risk_rating_table(findings: List[dict]) -> str:
     counts = {s: sum(1 for f in findings if f.get("severity") == s) for s in SEVERITY_ORDER}
     rows = ""
@@ -55,20 +252,43 @@ def _risk_rating_table(findings: List[dict]) -> str:
 
 
 def _finding_card(f: dict, idx: int) -> str:
-    sev = f.get("severity", "Info")
+    sev   = f.get("severity", "Info")
     color = SEVERITY_COLORS.get(sev, "#999")
-    tool = f.get("tool", "").upper()
+    tool  = f.get("tool", "").upper()
     title = f.get("title", "Untitled Finding")
-    desc = f.get("description", "").replace("\n", "<br>")
-    host = f.get("affected_host") or f.get("host") or f.get("url") or f.get("affected_url") or ""
-    rec = f.get("recommendation") or ""
+    desc  = f.get("description", "").replace("\n", "<br>")
+    host  = f.get("affected_host") or f.get("host") or f.get("url") or f.get("affected_url") or ""
+    rec   = f.get("recommendation") or ""
     notes = f.get("pentester_notes") or ""
 
+    # ── Port table for nmap findings ─────────────────────────────────────────
+    ports_html = ""
+    if f.get("tool") == "nmap":
+        open_ports = f.get("open_ports") or []
+        if not open_ports:
+            raw = f.get("raw_data")
+            if raw and isinstance(raw, (str, dict)):
+                raw_dict = json.loads(raw) if isinstance(raw, str) else raw
+                open_ports = raw_dict.get("open_ports", [])
+        scripts = f.get("scripts") or {}
+        if not scripts:
+            raw = f.get("raw_data")
+            if raw:
+                raw_dict = json.loads(raw) if isinstance(raw, str) else raw
+                scripts  = raw_dict.get("scripts", {})
+        if open_ports:
+            ports_html = f"""
+            <div class="section">
+              <h4>Open Ports ({len(open_ports)})</h4>
+              {_ports_table_html(open_ports, scripts)}
+            </div>"""
+
+    # ── WSTG / PoC from raw_data ─────────────────────────────────────────────
     extra = ""
     raw = f.get("raw_data")
-    if raw and isinstance(raw, str):
+    if raw:
         try:
-            raw_dict = json.loads(raw)
+            raw_dict = json.loads(raw) if isinstance(raw, str) else raw
             if raw_dict.get("curl_command"):
                 extra += f'<div class="code-block"><strong>PoC:</strong><br><code>{raw_dict["curl_command"]}</code></div>'
             if raw_dict.get("wstg"):
@@ -77,6 +297,19 @@ def _finding_card(f: dict, idx: int) -> str:
         except Exception:
             pass
 
+    # ── CVSS / risk score badge ──────────────────────────────────────────────
+    score_html = ""
+    risk  = f.get("risk_score")
+    cvss  = f.get("cvss_score")
+    label = f.get("risk_label", "")
+    if risk is not None:
+        sc, lbl = risk, label or "—"
+        sc_color = "#7B0000" if sc>=9 else "#C0392B" if sc>=7 else "#E67E22" if sc>=4 else "#27AE60"
+        score_html = f'<span style="background:{sc_color};color:#fff;font-size:10px;font-weight:700;padding:2px 8px;border-radius:3px;margin-left:6px">{lbl} {sc:.1f}</span>'
+    elif cvss:
+        sc_color = "#7B0000" if cvss>=9 else "#C0392B" if cvss>=7 else "#E67E22" if cvss>=4 else "#27AE60"
+        score_html = f'<span style="background:{sc_color};color:#fff;font-size:10px;font-weight:700;padding:2px 8px;border-radius:3px;margin-left:6px">CVSS {cvss:.1f}</span>'
+
     return f"""
     <div class="finding-card" id="finding-{idx}">
         <div class="finding-header" style="border-left: 5px solid {color}">
@@ -84,11 +317,13 @@ def _finding_card(f: dict, idx: int) -> str:
                 <span class="badge" style="background:{color}">{sev}</span>
                 <span class="tool-badge">{tool}</span>
                 <span class="finding-id">FIND-{idx:03d}</span>
+                {score_html}
             </div>
             <h3 class="finding-title">{title}</h3>
             {f'<div class="affected"><strong>Affected:</strong> <code>{host}</code></div>' if host else ''}
         </div>
         <div class="finding-body">
+            {ports_html}
             <div class="section">
                 <h4>Description</h4>
                 <p>{desc}</p>
@@ -120,6 +355,7 @@ def generate_professional(meta: dict, findings: List[dict], engagement: dict) ->
 
     sorted_findings = sorted(findings, key=lambda f: severity_score(f.get("severity", "Info")))
     findings_html = "\n".join(_finding_card(f, i + 1) for i, f in enumerate(sorted_findings))
+    network_section = _network_exposure_section(sorted_findings)
     risk_table = _risk_rating_table(sorted_findings)
     toc_items = "\n".join(
         f'<li><a href="#finding-{i+1}">FIND-{i+1:03d} — {f.get("title","")[:60]}</a></li>'
@@ -341,6 +577,9 @@ def generate_professional(meta: dict, findings: List[dict], engagement: dict) ->
     """}
   </div>
 
+  <!-- NETWORK EXPOSURE (auto-populated from nmap findings) -->
+  {network_section}
+
   <!-- DETAILED FINDINGS -->
   <div class="section-header page-break"><span>06</span> Detailed Findings</div>
   {findings_html if findings_html else '<p style="color:#999">No findings imported yet.</p>'}
@@ -370,21 +609,53 @@ def generate_executive(meta: dict, findings: List[dict], engagement: dict) -> st
     sorted_findings = sorted(findings, key=lambda f: severity_score(f.get("severity", "Info")))
 
     critical = sum(1 for f in sorted_findings if f.get("severity") == "Critical")
-    high = sum(1 for f in sorted_findings if f.get("severity") == "High")
-    medium = sum(1 for f in sorted_findings if f.get("severity") == "Medium")
-    low = sum(1 for f in sorted_findings if f.get("severity") in ("Low", "Info"))
+    high     = sum(1 for f in sorted_findings if f.get("severity") == "High")
+    medium   = sum(1 for f in sorted_findings if f.get("severity") == "Medium")
+    low      = sum(1 for f in sorted_findings if f.get("severity") in ("Low", "Info"))
 
     cards = ""
     for f in sorted_findings:
-        sev = f.get("severity", "Info")
+        sev   = f.get("severity", "Info")
         color = SEVERITY_COLORS.get(sev, "#999")
+        risk  = f.get("risk_score") or f.get("cvss_score")
+        risk_cell = f'<td style="font-weight:700;color:{color}">{risk:.1f}</td>' if risk else '<td>—</td>'
         cards += f"""
         <tr>
             <td><span style="background:{color};color:white;padding:3px 10px;border-radius:3px;font-size:12px;font-weight:600">{sev}</span></td>
             <td>{f.get("title","")}</td>
             <td>{f.get("tool","").upper()}</td>
             <td>{f.get("affected_host") or f.get("host") or ""}</td>
+            {risk_cell}
         </tr>"""
+
+    # Compact network exposure table for executive audience
+    nmap_findings = [f for f in sorted_findings if f.get("tool") == "nmap"]
+    net_table = ""
+    if nmap_findings:
+        net_rows = ""
+        for f in nmap_findings:
+            host_ip  = f.get("affected_host") or f.get("host") or ""
+            hostname = f.get("hostname") or ""
+            ports    = f.get("open_ports") or (f.get("raw_data") or {}).get("open_ports") or []
+            risky    = [p for p in ports if p.get("port") in _PORT_RISK
+                        and _PORT_RISK[p["port"]][1] in ("#7B0000","#C0392B","#E67E22")]
+            port_list = ", ".join(
+                f'{p.get("port")}/{p.get("protocol","tcp")} ({p.get("service","?")})'
+                for p in sorted(ports, key=lambda x: x.get("port",0))
+            )
+            net_rows += f"""
+            <tr>
+              <td style="font-family:monospace;padding:10px 12px">{host_ip}</td>
+              <td style="padding:10px 12px;color:#555">{hostname or "—"}</td>
+              <td style="padding:10px 12px;font-weight:700;color:{"#C0392B" if risky else "#27AE60"}">{len(risky)} risky / {len(ports)} open</td>
+              <td style="padding:10px 12px;font-size:12px;color:#555">{port_list or "—"}</td>
+            </tr>"""
+        net_table = f"""
+  <h2>Network Exposure</h2>
+  <table>
+    <thead><tr><th>IP Address</th><th>Hostname</th><th>Port Risk</th><th>Open Ports</th></tr></thead>
+    <tbody>{net_rows}</tbody>
+  </table>"""
 
     return f"""<!DOCTYPE html>
 <html><head>
@@ -426,9 +697,11 @@ def generate_executive(meta: dict, findings: List[dict], engagement: dict) -> st
   <h2>Executive Summary</h2>
   <div class="exec">{exec_summary or '<em style="color:#999">Executive summary to be added by lead pentester.</em>'}</div>
 
+  {net_table}
+
   <h2>Findings Overview</h2>
   <table>
-    <thead><tr><th>Severity</th><th>Finding</th><th>Tool</th><th>Target</th></tr></thead>
+    <thead><tr><th>Severity</th><th>Finding</th><th>Tool</th><th>Target</th><th>Score</th></tr></thead>
     <tbody>{cards}</tbody>
   </table>
 
